@@ -1,14 +1,15 @@
-FROM python:3.12-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
-RUN apk add --no-cache gcc musl-dev linux-headers
-WORKDIR /install
-COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install/deps -r requirements.txt
+RUN apk add --no-cache gcc musl-dev
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+COPY main.go .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /chowkidar main.go
 
-FROM python:3.12-alpine
+FROM alpine:3.21
 
-WORKDIR /app
-COPY --from=builder /install/deps /usr/local
-COPY app.py .
+RUN apk add --no-cache ca-certificates
+COPY --from=builder /chowkidar /chowkidar
 
-CMD ["python", "app.py"]
+CMD ["/chowkidar"]

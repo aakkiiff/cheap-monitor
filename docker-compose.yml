@@ -5,8 +5,8 @@ services:
     container_name: chowkidar
     restart: unless-stopped
     environment:
-      - MONITOR_INTERVAL=20
-      - THRESHOLD=40
+      - MONITOR_INTERVAL=60
+      - THRESHOLD=80
       - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1430485170175348746/D8_wVuznBj8cohGsvbC2tyyu_pAJq5NNNqBK7D42uVlOakUaJB6SIElE9X01xIcKJNqc
       - ENDPOINT_URLS=test.com,google.com
       - SERVER_NAME=MyServer

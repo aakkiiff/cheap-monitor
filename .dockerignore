@@ -2,12 +2,11 @@
 .gitignore
 .env
 .env.example
-__pycache__/
-*.pyc
-*.pyo
 *.log
 .dockerignore
 Dockerfile
 docker-compose.yml
 docker-compose*.yml
 *.md
+app.py
+requirements.txt
