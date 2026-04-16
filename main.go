@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"math/rand"
 	"net"
@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,27 @@ import (
 	"github.com/shirou/gopsutil/v3/mem"
 	"github.com/shirou/gopsutil/v3/process"
 )
+
+// ─── Shared HTTP Clients (created once, reused) ──────────────────
+
+var (
+	defaultHTTPClient *http.Client
+	dockerHTTPClient  *http.Client
+)
+
+func initHTTPClients(timeout time.Duration) {
+	defaultHTTPClient = &http.Client{Timeout: timeout}
+
+	socketPath := getEnv("DOCKER_SOCKET_PATH", "/var/run/docker.sock")
+	dockerHTTPClient = &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				return net.Dial("unix", socketPath)
+			},
+		},
+	}
+}
 
 // ─── Configuration ───────────────────────────────────────────────
 
@@ -97,20 +119,20 @@ func getEnvFloat(key string, fallback float64) float64 {
 
 // ─── Retry ───────────────────────────────────────────────────────
 
-func retry(fn func() error, maxAttempts int, baseDelay time.Duration) error {
+func retry(name string, fn func() error, maxAttempts int, baseDelay time.Duration) error {
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := fn(); err != nil {
 			lastErr = err
 			if attempt == maxAttempts {
-				log.Printf("[ERROR] failed after %d attempts: %s", attempt, err)
+				slog.Error("failed after retries", "fn", name, "attempts", attempt, "error", err)
 				return lastErr
 			}
 			delay := time.Duration(float64(baseDelay)*math.Pow(2, float64(attempt-1))) + time.Duration(rand.Float64()*500)*time.Millisecond
 			if delay > 30*time.Second {
 				delay = 30 * time.Second
 			}
-			log.Printf("[WARN] attempt %d/%d failed (%s) — retrying in %.1fs", attempt, maxAttempts, err, delay.Seconds())
+			slog.Warn("attempt failed, retrying", "fn", name, "attempt", fmt.Sprintf("%d/%d", attempt, maxAttempts), "error", err, "retry_in", delay)
 			time.Sleep(delay)
 			continue
 		}
@@ -126,37 +148,55 @@ type Embed struct {
 	Description string            `json:"description"`
 	Color       int               `json:"color"`
 	Footer      map[string]string `json:"footer"`
+	Timestamp   string            `json:"timestamp,omitempty"`
 }
 
 func sendDiscordAlert(cfg Config, embeds []Embed) {
 	if cfg.DiscordWebhook == "" {
-		log.Println("[WARN] DISCORD_WEBHOOK_URL not set — skipping alert")
+		slog.Warn("DISCORD_WEBHOOK_URL not set — skipping alert")
 		return
 	}
 
 	payload, _ := json.Marshal(map[string][]Embed{"embeds": embeds})
 
-	err := retry(func() error {
+	err := retry("discord_webhook", func() error {
 		req, _ := http.NewRequest("POST", cfg.DiscordWebhook, bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "Chowkidar/1.0")
 
-		c := &http.Client{Timeout: cfg.RequestTimeout}
-		resp, err := c.Do(req)
+		resp, err := defaultHTTPClient.Do(req)
 		if err != nil {
-			return err
+			return err // network error — retry
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode >= 300 {
-			return fmt.Errorf("HTTP %d", resp.StatusCode)
+
+		if resp.StatusCode == http.StatusTooManyRequests {
+			// Honor Discord's Retry-After header
+			after := resp.Header.Get("Retry-After")
+			if ms, e := strconv.Atoi(after); e == nil && ms > 0 {
+				slog.Warn("Discord rate limited, waiting", "retry_after_ms", ms)
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+			}
+			return fmt.Errorf("rate limited")
 		}
+
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			// 4xx — permanent client error (bad webhook, unauthorized, etc.). Do NOT retry.
+			slog.Error("Discord rejected request (will not retry)", "status", resp.StatusCode)
+			return nil // return nil so retry loop stops
+		}
+
+		if resp.StatusCode >= 500 {
+			return fmt.Errorf("Discord server error: HTTP %d", resp.StatusCode) // server error — retry
+		}
+
 		return nil
 	}, cfg.MaxRetries, 1*time.Second)
 
 	if err != nil {
-		log.Printf("[ERROR] Discord alert failed: %s", err)
+		slog.Error("Discord alert failed", "error", err)
 	} else {
-		log.Println("[INFO] Discord alert sent")
+		slog.Info("Discord alert sent")
 	}
 }
 
@@ -208,7 +248,7 @@ func getSelfMetrics() SelfMetrics {
 
 func runSystemCheck(cfg Config) {
 	metrics := getSystemMetrics()
-	log.Printf("[INFO] CPU: %.1f%% | RAM: %.1f%% | Storage: %.1f%%", metrics.CPU, metrics.RAM, metrics.Storage)
+	slog.Info("system metrics", "cpu", fmt.Sprintf("%.1f%%", metrics.CPU), "ram", fmt.Sprintf("%.1f%%", metrics.RAM), "storage", fmt.Sprintf("%.1f%%", metrics.Storage))
 
 	var exceeded []string
 	if metrics.CPU >= cfg.Threshold {
@@ -230,8 +270,9 @@ func runSystemCheck(cfg Config) {
 			"Threshold exceeded (%.0f%%)\n**CPU:** %.1f%%\n**RAM:** %.1f%%\n**Storage:** %.1f%%",
 			cfg.Threshold, metrics.CPU, metrics.RAM, metrics.Storage,
 		),
-		Color:  16711680,
-		Footer: map[string]string{"text": fmt.Sprintf("Server: %s", cfg.ServerName)},
+		Color:     16711680,
+		Footer:    map[string]string{"text": fmt.Sprintf("Server: %s", cfg.ServerName)},
+		Timestamp: time.Now().Format(time.RFC3339),
 	}})
 }
 
@@ -243,14 +284,11 @@ type EndpointResult struct {
 	StatusCode int
 	LatencyMs  float64
 	Error      string
-	Retryable  bool
 }
 
-// checkOneEndpoint performs a single HTTP request.
-// Returns (result, nil) for any HTTP response — caller decides health, no retry.
-// Returns (result, error) for network/DNS/timeout failures — caller retries.
 func checkOneEndpoint(targetURL string, timeout time.Duration) (EndpointResult, error) {
 	start := time.Now()
+
 	c := &http.Client{Timeout: timeout}
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -259,7 +297,7 @@ func checkOneEndpoint(targetURL string, timeout time.Duration) (EndpointResult, 
 	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
 		latency := time.Since(start).Seconds() * 1000
-		r := EndpointResult{URL: targetURL, LatencyMs: latency, Error: fmt.Sprintf("invalid url: %s", err), Retryable: false}
+		r := EndpointResult{URL: targetURL, LatencyMs: latency, Error: fmt.Sprintf("invalid url: %s", err)}
 		return r, fmt.Errorf("invalid url: %s", err)
 	}
 
@@ -273,8 +311,8 @@ func checkOneEndpoint(targetURL string, timeout time.Duration) (EndpointResult, 
 				errStr = "timeout"
 			}
 		}
-		r := EndpointResult{URL: targetURL, LatencyMs: latency, Error: errStr, Retryable: true}
-		return r, err
+		r := EndpointResult{URL: targetURL, LatencyMs: latency, Error: errStr}
+		return r, err // network error — retry
 	}
 	defer resp.Body.Close()
 
@@ -284,7 +322,7 @@ func checkOneEndpoint(targetURL string, timeout time.Duration) (EndpointResult, 
 	if !healthy {
 		errStr = fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
-	return EndpointResult{URL: targetURL, Healthy: healthy, StatusCode: resp.StatusCode, LatencyMs: latency, Error: errStr, Retryable: false}, nil
+	return EndpointResult{URL: targetURL, Healthy: healthy, StatusCode: resp.StatusCode, LatencyMs: latency, Error: errStr}, nil
 }
 
 func runEndpointChecks(cfg Config) {
@@ -296,18 +334,14 @@ func runEndpointChecks(cfg Config) {
 	for _, u := range cfg.EndpointURLs {
 		var result EndpointResult
 
-		err := retry(func() error {
+		err := retry("endpoint:"+u, func() error {
 			var reqErr error
 			result, reqErr = checkOneEndpoint(u, cfg.RequestTimeout)
-			// Only retry on network/DNS/timeout errors.
-			// HTTP responses (any status code) are NOT retried.
 			return reqErr
 		}, cfg.MaxRetries, 1*time.Second)
 
 		if err != nil {
-			// All retries exhausted on a network error
 			result.Healthy = false
-			result.Retryable = false
 			result.Error = "max retries exceeded"
 		}
 		results = append(results, result)
@@ -320,7 +354,7 @@ func runEndpointChecks(cfg Config) {
 			status = "unhealthy"
 			unhealthy = append(unhealthy, r)
 		}
-		log.Printf("[INFO] Endpoint %s — %s (code=%d latency=%.1fms error=%s)", r.URL, status, r.StatusCode, r.LatencyMs, r.Error)
+		slog.Info("endpoint check", "url", r.URL, "status", status, "code", r.StatusCode, "latency_ms", fmt.Sprintf("%.1f", r.LatencyMs), "error", r.Error)
 	}
 
 	if len(unhealthy) == 0 {
@@ -337,6 +371,7 @@ func runEndpointChecks(cfg Config) {
 		Description: "The following endpoints are unhealthy:\n" + strings.Join(lines, "\n"),
 		Color:       16711680,
 		Footer:      map[string]string{"text": fmt.Sprintf("Server: %s", cfg.ServerName)},
+		Timestamp:   time.Now().Format(time.RFC3339),
 	}})
 }
 
@@ -349,20 +384,8 @@ type dockerContainer struct {
 	Status string   `json:"Status"`
 }
 
-func dockerHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return net.Dial("unix", "/var/run/docker.sock")
-			},
-		},
-	}
-}
-
 func checkContainers() ([]dockerContainer, error) {
-	c := dockerHTTPClient()
-	resp, err := c.Get("http://localhost/containers/json?all=true")
+	resp, err := dockerHTTPClient.Get("http://localhost/containers/json?all=true")
 	if err != nil {
 		return nil, fmt.Errorf("docker api: %s", err)
 	}
@@ -390,13 +413,13 @@ func checkContainers() ([]dockerContainer, error) {
 func runContainerChecks(cfg Config) {
 	bad, err := checkContainers()
 	if err != nil {
-		log.Printf("[ERROR] Container check failed: %s", err)
+		slog.Error("container check failed", "error", err)
 		return
 	}
 
 	for _, c := range bad {
 		name := strings.TrimPrefix(c.Names[0], "/")
-		log.Printf("[INFO] Container %s — %s", name, c.State)
+		slog.Info("unhealthy container", "name", name, "state", c.State)
 	}
 
 	if len(bad) == 0 {
@@ -414,14 +437,19 @@ func runContainerChecks(cfg Config) {
 		Description: "Failing containers detected:\n" + strings.Join(lines, "\n"),
 		Color:       16711680,
 		Footer:      map[string]string{"text": fmt.Sprintf("Server: %s", cfg.ServerName)},
+		Timestamp:   time.Now().Format(time.RFC3339),
 	}})
 }
 
 // ─── Main ────────────────────────────────────────────────────────
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+
 	cfg := loadConfig()
-	log.Printf("[INFO] Chowkidar started (interval=%s, threshold=%.0f%%, retries=%d)", cfg.MonitorInterval, cfg.Threshold, cfg.MaxRetries)
+	initHTTPClients(cfg.RequestTimeout)
+
+	slog.Info("Chowkidar started", "interval", cfg.MonitorInterval, "threshold", fmt.Sprintf("%.0f%%", cfg.Threshold), "retries", cfg.MaxRetries)
 
 	// Prime CPU readings
 	getSystemMetrics()
@@ -441,7 +469,7 @@ func main() {
 		case <-ticker.C:
 			runOnce(cfg)
 		case sig := <-sigCh:
-			log.Printf("[INFO] Received signal %v — shutting down", sig)
+			slog.Info("shutting down", "signal", sig)
 			return
 		}
 	}
@@ -451,7 +479,7 @@ func runOnce(cfg Config) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[ERROR] System check panic: %v", r)
+				slog.Error("system check panic", "panic", r)
 			}
 		}()
 		runSystemCheck(cfg)
@@ -460,7 +488,7 @@ func runOnce(cfg Config) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[ERROR] Endpoint check panic: %v", r)
+				slog.Error("endpoint check panic", "panic", r)
 			}
 		}()
 		runEndpointChecks(cfg)
@@ -469,7 +497,7 @@ func runOnce(cfg Config) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[ERROR] Container check panic: %v", r)
+				slog.Error("container check panic", "panic", r)
 			}
 		}()
 		runContainerChecks(cfg)
@@ -478,10 +506,10 @@ func runOnce(cfg Config) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[ERROR] Self metrics panic: %v", r)
+				slog.Error("self metrics panic", "panic", r)
 			}
 		}()
 		self := getSelfMetrics()
-		log.Printf("[INFO] Chowkidar self — CPU: %.1f%% | RAM: %.1f MB", self.CPUPct, self.RSS_MB)
+		slog.Info("chowkidar self", "cpu", fmt.Sprintf("%.1f%%", self.CPUPct), "ram", fmt.Sprintf("%.1f MB", self.RSS_MB))
 	}()
 }

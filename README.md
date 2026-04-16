@@ -29,5 +29,5 @@ Each subsystem is isolated. One failing doesn't stop the others. All external ca
 ### On average, the monitor itself uses:
 ```
 CPU: ~0.1%
-RAM: ~35–40 MB
+RAM: ~10-15 MB
 ```
