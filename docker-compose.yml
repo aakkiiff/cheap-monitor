@@ -1,0 +1,13 @@
+services:
+  monitor:
+    build: .
+    container_name: sys-monitor
+    restart: unless-stopped
+    environment:
+      - MONITOR_INTERVAL=1000
+      - THRESHOLD=80
+      - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1430485170175348746/D8_wVuznBj8cohGsvbC2tyyu_pAJq5NNNqBK7D42uVlOakUaJB6SIElE9X01xIcKJNqc
+      - ENDPOINT_URLS=test.com,google.com
+      - SERVER_NAME=MyServer
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
