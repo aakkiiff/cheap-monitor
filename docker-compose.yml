@@ -1,11 +1,12 @@
 services:
   chowkidar:
-    build: .
-    # image: aakkiiff/chowkidar:1.0.0
+    # build: .
+    image: aakkiiff/chowkidar:2.1.0
     container_name: chowkidar
     restart: unless-stopped
     environment:
       - MONITOR_INTERVAL=60
+      # cpu/mem/disk threshold in percentage
       - THRESHOLD=80
       - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1430485170175348746/D8_wVuznBj8cohGsvbC2tyyu_pAJq5NNNqBK7D42uVlOakUaJB6SIElE9X01xIcKJNqc
       - ENDPOINT_URLS=test.com,google.com
