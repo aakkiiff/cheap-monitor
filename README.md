@@ -26,3 +26,8 @@ docker compose up -d
 - **Containers** — detects `exited`, `dead`, `removing`, and `unhealthy` containers via Docker socket.
 
 Each subsystem is isolated. One failing doesn't stop the others. All external calls use exponential backoff retries. Handles `SIGTERM` for clean shutdown.
+### On average, the monitor itself uses:
+```
+CPU: ~0.1%
+RAM: ~35–40 MB
+```

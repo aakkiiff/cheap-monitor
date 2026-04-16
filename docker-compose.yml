@@ -1,7 +1,7 @@
 services:
   chowkidar:
-    # build: .
-    image: aakkiiff/chowkidar:1.0.0
+    build: .
+    # image: aakkiiff/chowkidar:1.0.0
     container_name: chowkidar
     restart: unless-stopped
     environment:
