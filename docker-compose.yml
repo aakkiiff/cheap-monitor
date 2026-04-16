@@ -1,7 +1,8 @@
 services:
-  cheap-monitor:
-    build: .
-    container_name: sys-monitor
+  chowkidar:
+    # build: .
+    image: aakkiiff/chowkidar:1.0.0
+    container_name: chowkidar
     restart: unless-stopped
     environment:
       - MONITOR_INTERVAL=20

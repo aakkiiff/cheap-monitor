@@ -72,7 +72,7 @@ def send_discord_alert(embeds):
         req = urllib.request.Request(
             DISCORD_WEBHOOK_URL,
             data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "SysMonitor/1.0"},
+            headers={"Content-Type": "application/json", "User-Agent": "Chowkidar/1.0"},
             method="POST",
         )
         return urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT)
