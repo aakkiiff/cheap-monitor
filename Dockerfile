@@ -4,12 +4,13 @@ RUN apk add --no-cache gcc musl-dev
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /chowkidar main.go
+COPY main.go logs.go dashboard.html ./
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /chowkidar .
 
 FROM alpine:3.21
 
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /chowkidar /chowkidar
+EXPOSE 8080
 
 CMD ["/chowkidar"]

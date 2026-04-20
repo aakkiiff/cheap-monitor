@@ -56,6 +56,7 @@ type Config struct {
 	RequestTimeout  time.Duration
 	EndpointURLs    []string
 	MaxRetries      int
+	LogPort         int
 }
 
 func loadConfig() Config {
@@ -66,6 +67,7 @@ func loadConfig() Config {
 		MonitorInterval: time.Duration(getEnvInt("MONITOR_INTERVAL", 60)) * time.Second,
 		RequestTimeout:  time.Duration(getEnvInt("REQUEST_TIMEOUT", 5)) * time.Second,
 		MaxRetries:      getEnvInt("MAX_RETRIES", 3),
+		LogPort:         getEnvInt("LOG_PORT", 8080),
 	}
 
 	raw := strings.TrimSpace(os.Getenv("ENDPOINT_URLS"))
@@ -449,11 +451,17 @@ func main() {
 	cfg := loadConfig()
 	initHTTPClients(cfg.RequestTimeout)
 
-	slog.Info("Chowkidar started", "interval", cfg.MonitorInterval, "threshold", fmt.Sprintf("%.0f%%", cfg.Threshold), "retries", cfg.MaxRetries)
+	slog.Info("Chowkidar started", "interval", cfg.MonitorInterval, "threshold", fmt.Sprintf("%.0f%%", cfg.Threshold), "retries", cfg.MaxRetries, "log_port", cfg.LogPort)
 
 	// Prime CPU readings
 	getSystemMetrics()
 	getSelfMetrics()
+
+	// Start log dashboard
+	var logSrv *http.Server
+	if cfg.LogPort > 0 {
+		logSrv = startLogServer(cfg.LogPort)
+	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -470,6 +478,11 @@ func main() {
 			runOnce(cfg)
 		case sig := <-sigCh:
 			slog.Info("shutting down", "signal", sig)
+			if logSrv != nil {
+				shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				logSrv.Shutdown(shutCtx)
+				shutCancel()
+			}
 			return
 		}
 	}
