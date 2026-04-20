@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"math/rand"
@@ -393,9 +392,8 @@ func checkContainers() ([]dockerContainer, error) {
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
 	var all []dockerContainer
-	if err := json.Unmarshal(body, &all); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
 		return nil, fmt.Errorf("docker parse: %s", err)
 	}
 

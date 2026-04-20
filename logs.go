@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	_ "embed"
 )
@@ -29,41 +30,39 @@ type containerInfo struct {
 	Status string `json:"status"`
 }
 
-// ─── Docker Log Parsing ─────────────────────────────────────────
+// ─── Docker Log Streaming ───────────────────────────────────────
 
-func parseDockerLogs(r io.Reader) string {
-	var out strings.Builder
+// streamDockerLogs parses Docker's multiplexed stream and writes
+// each frame's payload directly to dst. Uses a single reusable buffer.
+func streamDockerLogs(dst io.Writer, src io.Reader) error {
 	header := make([]byte, 8)
+	buf := make([]byte, 32*1024)
+
 	for {
-		if _, err := io.ReadFull(r, header); err != nil {
-			break
+		if _, err := io.ReadFull(src, header); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return nil
+			}
+			return err
 		}
 		size := binary.BigEndian.Uint32(header[4:8])
 		if size == 0 {
 			continue
 		}
-		payload := make([]byte, size)
-		if _, err := io.ReadFull(r, payload); err != nil {
-			break
+		if cap(buf) < int(size) {
+			buf = make([]byte, size)
 		}
-		out.Write(payload)
+		if _, err := io.ReadFull(src, buf[:size]); err != nil {
+			return err
+		}
+		if _, err := dst.Write(buf[:size]); err != nil {
+			return err
+		}
 	}
-	return out.String()
 }
 
-func fetchContainerLogs(containerID string, tail int) (string, error) {
-	u := fmt.Sprintf("http://localhost/containers/%s/logs?stdout=true&stderr=true&tail=%d", containerID, tail)
-	resp, err := dockerHTTPClient.Get(u)
-	if err != nil {
-		return "", fmt.Errorf("docker logs api: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("docker returned HTTP %d", resp.StatusCode)
-	}
-
-	return parseDockerLogs(io.LimitReader(resp.Body, 5*1024*1024)), nil
+func dockerLogsURL(containerID string, tail int) string {
+	return fmt.Sprintf("http://localhost/containers/%s/logs?stdout=true&stderr=true&tail=%d", containerID, tail)
 }
 
 // ─── HTTP Handlers ──────────────────────────────────────────────
@@ -71,14 +70,16 @@ func fetchContainerLogs(containerID string, tail int) (string, error) {
 func handleAPIContainers(w http.ResponseWriter, r *http.Request) {
 	resp, err := dockerHTTPClient.Get("http://localhost/containers/json?all=true")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("containers api failed", "error", err)
+		http.Error(w, "failed to list containers", http.StatusInternalServerError)
 		return
 	}
 	defer resp.Body.Close()
 
 	var raw []dockerContainer
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("containers parse failed", "error", err)
+		http.Error(w, "failed to parse containers", http.StatusInternalServerError)
 		return
 	}
 
@@ -114,14 +115,22 @@ func handleAPILogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	logs, err := fetchContainerLogs(id, tail)
+	resp, err := dockerHTTPClient.Get(dockerLogsURL(id, tail))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("logs api failed", "container", id, "error", err)
+		http.Error(w, "failed to fetch logs", http.StatusInternalServerError)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		slog.Error("logs api returned non-200", "container", id, "status", resp.StatusCode)
+		http.Error(w, "failed to fetch logs", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Write([]byte(logs))
+	streamDockerLogs(w, io.LimitReader(resp.Body, 5*1024*1024))
 }
 
 func handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -192,17 +201,23 @@ func fetchContainerStats(id string) (containerStats, error) {
 	}, nil
 }
 
-func handleAPIStats(w http.ResponseWriter, r *http.Request) {
+var (
+	statsCache     []containerStats
+	statsCacheJSON []byte
+	statsMu        sync.RWMutex
+)
+
+func collectStats() {
 	resp, err := dockerHTTPClient.Get("http://localhost/containers/json")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("stats container list failed", "error", err)
 		return
 	}
 	defer resp.Body.Close()
 
 	var containers []dockerContainer
 	if err := json.NewDecoder(resp.Body).Decode(&containers); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("stats container parse failed", "error", err)
 		return
 	}
 
@@ -225,8 +240,41 @@ func handleAPIStats(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 
+	encoded, err := json.Marshal(stats)
+	if err != nil {
+		return
+	}
+
+	statsMu.Lock()
+	statsCache = stats
+	statsCacheJSON = encoded
+	statsMu.Unlock()
+}
+
+func startStatsCollector() {
+	go func() {
+		// Initial collection
+		collectStats()
+		ticker := time.NewTicker(3 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			collectStats()
+		}
+	}()
+}
+
+func handleAPIStats(w http.ResponseWriter, r *http.Request) {
+	statsMu.RLock()
+	data := statsCacheJSON
+	statsMu.RUnlock()
+
+	if data == nil {
+		http.Error(w, "stats not ready yet", http.StatusServiceUnavailable)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(stats)
+	w.Write(data)
 }
 
 func handleStatsPage(w http.ResponseWriter, r *http.Request) {
@@ -244,9 +292,17 @@ func startLogServer(port int) *http.Server {
 	mux.HandleFunc("GET /stats", handleStatsPage)
 	mux.HandleFunc("GET /", handleDashboard)
 
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", port),
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 
 	go func() {
+		startStatsCollector()
 		slog.Info("log dashboard started", "port", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("log server error", "error", err)
