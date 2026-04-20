@@ -9,12 +9,16 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	_ "embed"
 )
 
 //go:embed dashboard.html
 var dashboardHTML []byte
+
+//go:embed stats.html
+var statsHTML []byte
 
 // ─── Container Info (for API response) ──────────────────────────
 
@@ -27,8 +31,6 @@ type containerInfo struct {
 
 // ─── Docker Log Parsing ─────────────────────────────────────────
 
-// Docker's multiplexed stream format: 8-byte header per frame
-// [1 byte stream type] [3 bytes padding] [4 bytes payload size (big-endian)]
 func parseDockerLogs(r io.Reader) string {
 	var out strings.Builder
 	header := make([]byte, 8)
@@ -127,12 +129,119 @@ func handleDashboard(w http.ResponseWriter, r *http.Request) {
 	w.Write(dashboardHTML)
 }
 
+// ─── Docker Stats ───────────────────────────────────────────────
+
+type containerStats struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	CPUMilli   int     `json:"cpu_milli"`
+	MemMB      float64 `json:"mem_mb"`
+	MemLimitMB float64 `json:"mem_limit_mb"`
+}
+
+func fetchContainerStats(id string) (containerStats, error) {
+	u := fmt.Sprintf("http://localhost/containers/%s/stats?stream=false", id)
+	resp, err := dockerHTTPClient.Get(u)
+	if err != nil {
+		return containerStats{}, fmt.Errorf("docker stats: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return containerStats{}, fmt.Errorf("docker returned HTTP %d", resp.StatusCode)
+	}
+
+	var raw struct {
+		Name string `json:"name"`
+		CPUStats struct {
+			CPUUsage struct {
+				TotalUsage uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			SystemCPUUsage uint64 `json:"system_cpu_usage"`
+			OnlineCPUs     int    `json:"online_cpus"`
+		} `json:"cpu_stats"`
+		PreCPUStats struct {
+			CPUUsage struct {
+				TotalUsage uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+			SystemCPUUsage uint64 `json:"system_cpu_usage"`
+		} `json:"precpu_stats"`
+		MemoryStats struct {
+			Usage uint64 `json:"usage"`
+			Limit uint64 `json:"limit"`
+		} `json:"memory_stats"`
+	}
+
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&raw); err != nil {
+		return containerStats{}, fmt.Errorf("parse stats: %w", err)
+	}
+
+	cpuDelta := float64(raw.CPUStats.CPUUsage.TotalUsage - raw.PreCPUStats.CPUUsage.TotalUsage)
+	sysDelta := float64(raw.CPUStats.SystemCPUUsage - raw.PreCPUStats.SystemCPUUsage)
+	var cpuMilli int
+	if sysDelta > 0 && raw.CPUStats.OnlineCPUs > 0 {
+		cpuMilli = int((cpuDelta / sysDelta) * float64(raw.CPUStats.OnlineCPUs) * 1000)
+	}
+
+	return containerStats{
+		ID:         id[:12],
+		Name:       strings.TrimPrefix(raw.Name, "/"),
+		CPUMilli:   cpuMilli,
+		MemMB:      float64(raw.MemoryStats.Usage) / 1024 / 1024,
+		MemLimitMB: float64(raw.MemoryStats.Limit) / 1024 / 1024,
+	}, nil
+}
+
+func handleAPIStats(w http.ResponseWriter, r *http.Request) {
+	resp, err := dockerHTTPClient.Get("http://localhost/containers/json")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer resp.Body.Close()
+
+	var containers []dockerContainer
+	if err := json.NewDecoder(resp.Body).Decode(&containers); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	stats := make([]containerStats, 0, len(containers))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	for _, c := range containers {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			s, err := fetchContainerStats(id)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			stats = append(stats, s)
+			mu.Unlock()
+		}(c.ID)
+	}
+	wg.Wait()
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(stats)
+}
+
+func handleStatsPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(statsHTML)
+}
+
 // ─── Log Server ─────────────────────────────────────────────────
 
 func startLogServer(port int) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/containers", handleAPIContainers)
 	mux.HandleFunc("GET /api/containers/{id}/logs", handleAPILogs)
+	mux.HandleFunc("GET /api/stats", handleAPIStats)
+	mux.HandleFunc("GET /stats", handleStatsPage)
 	mux.HandleFunc("GET /", handleDashboard)
 
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}

@@ -16,3 +16,9 @@ services:
       - LOG_PORT=8080
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+
+# resource limits (optional)
+    deploy:
+      resources:
+        limits:
+          memory: 15M
