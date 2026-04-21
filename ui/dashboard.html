@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chowkidar - Container Logs</title>
+<link rel="stylesheet" href="/assets/dashboard.css">
+</head>
+<body>
+<header>
+<h1>Chowkidar</h1>
+<span>Container Logs</span>
+<nav>
+<a href="/" class="active">Logs</a>
+<a href="/stats">Stats</a>
+</nav>
+</header>
+<div class="controls">
+<label>Container</label>
+<select id="ctr"><option value="">Select container...</option></select>
+<div class="sep"></div>
+<label>Lines</label>
+<select id="tail">
+<option value="100">100</option>
+<option value="500">500</option>
+<option value="1000" selected>1000</option>
+<option value="2000">2000</option>
+</select>
+<div class="sep"></div>
+<input type="text" id="search" placeholder="Filter..." style="flex:1;min-width:120px">
+<button id="refresh-btn">Refresh</button>
+<button id="live-btn">Live</button>
+<span class="status" id="status"></span>
+</div>
+<div id="logs"><div class="empty">Select a container to view logs</div></div>
+<script src="/assets/dashboard.js"></script>
+</body>
+</html>

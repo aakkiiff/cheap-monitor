@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chowkidar - Container Stats</title>
+<link rel="stylesheet" href="/assets/uplot.css">
+<link rel="stylesheet" href="/assets/stats.css">
+</head>
+<body>
+<header>
+<h1>Chowkidar</h1>
+<span>Container Stats</span>
+<nav>
+<a href="/">Logs</a>
+<a href="/stats" class="active">Stats</a>
+</nav>
+</header>
+<div class="controls">
+<button id="refresh-btn">Refresh</button>
+<button id="live-btn" class="live">Live</button>
+<span class="status" id="status"></span>
+</div>
+<div class="grid" id="grid"></div>
+
+<div class="modal-bg" id="modal-bg">
+<div class="modal">
+<div class="modal-title"><span id="modal-name"></span><button class="modal-close" id="modal-close">&times;</button></div>
+<div class="range-row">
+<label class="range-label">Timeline</label>
+<select id="range-sel">
+<option value="5">5 min</option>
+<option value="15">15 min</option>
+<option value="30">30 min</option>
+<option value="60" selected>1 hour</option>
+<option value="360">6 hours</option>
+<option value="1440">24 hours</option>
+<option value="10080">7 days</option>
+</select>
+</div>
+<div id="chart-area"><div class="chart-loading">Loading chart...</div></div>
+<div class="legend"><span class="l-cpu">CPU (millicores)</span><span class="l-mem">RAM (MB)</span></div>
+</div>
+</div>
+
+<script src="/assets/uplot.js"></script>
+<script src="/assets/stats.js"></script>
+</body>
+</html>

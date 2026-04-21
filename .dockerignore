@@ -2,11 +2,10 @@
 .gitignore
 .env
 .env.example
-*.log
 .dockerignore
 Dockerfile
 docker-compose.yml
 docker-compose*.yml
 *.md
-app.py
-requirements.txt
+*.log
+chowkidar

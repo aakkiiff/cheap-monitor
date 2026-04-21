@@ -1,72 +1,3 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chowkidar - Container Logs</title>
-<style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,sans-serif;background:#0d1117;color:#c9d1d9;height:100vh;display:flex;flex-direction:column}
-header{padding:10px 16px;background:#161b22;border-bottom:1px solid #30363d;display:flex;align-items:center;gap:10px}
-header h1{font-size:15px;color:#58a6ff;letter-spacing:.3px}
-header span{font-size:11px;color:#484f58;margin-top:1px}
-nav{margin-left:auto;display:flex;gap:8px}
-nav a{color:#8b949e;font-size:12px;text-decoration:none;padding:4px 8px;border-radius:4px}
-nav a:hover{color:#c9d1d9;background:#21262d}
-nav a.active{color:#58a6ff}
-.controls{padding:8px 16px;background:#161b22;border-bottom:1px solid #30363d;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-select,input,button{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;padding:5px 10px;border-radius:6px;font-size:12px;height:30px}
-select:focus,input:focus{outline:none;border-color:#58a6ff}
-button{cursor:pointer;background:#238636;border-color:#238636;font-weight:500}
-button:hover{background:#2ea043}
-#live-btn.active{background:#da3633;border-color:#da3633}
-.sep{width:1px;height:20px;background:#30363d}
-.status{margin-left:auto;font-size:11px;color:#484f58;white-space:nowrap}
-label{font-size:11px;color:#8b949e}
-#logs{flex:1;overflow-y:auto;padding:8px 0;font-family:'Menlo','Consolas','Courier New',monospace;font-size:12px;line-height:1.7;background:#0d1117}
-#logs .empty{color:#484f58;font-style:italic;padding:40px;text-align:center;font-family:-apple-system,sans-serif}
-.row{display:flex;padding:0 16px}
-.row:hover{background:#161b22}
-.ln{color:#484f58;min-width:50px;text-align:right;padding-right:12px;user-select:none;flex-shrink:0}
-.lx{flex:1;white-space:pre-wrap;word-break:break-all}
-.lx.err{color:#f85149}
-.lx.warn{color:#d29922}
-mark{background:#d29922;color:#0d1117;border-radius:2px;padding:0 1px}
-.row.hidden{display:none}
-.row.flash{animation:logFlash 4s ease forwards}
-@keyframes logFlash{0%{background:#f5d96b}100%{background:transparent}}
-.grep-count{color:#484f58;font-size:11px;padding:4px 16px}
-.newest-bar{background:#1c2128;border-bottom:1px solid #30363d;padding:4px 16px;font-size:11px;color:#8b949e;font-family:-apple-system,sans-serif;position:sticky;top:0;z-index:1}
-</style>
-</head>
-<body>
-<header>
-<h1>Chowkidar</h1>
-<span>Container Logs</span>
-<nav>
-<a href="/" class="active">Logs</a>
-<a href="/stats">Stats</a>
-</nav>
-</header>
-<div class="controls">
-<label>Container</label>
-<select id="ctr"><option value="">Select container...</option></select>
-<div class="sep"></div>
-<label>Lines</label>
-<select id="tail">
-<option value="100">100</option>
-<option value="500">500</option>
-<option value="1000" selected>1000</option>
-<option value="2000">2000</option>
-</select>
-<div class="sep"></div>
-<input type="text" id="search" placeholder="Filter..." style="flex:1;min-width:120px">
-<button id="refresh-btn">Refresh</button>
-<button id="live-btn">Live</button>
-<span class="status" id="status"></span>
-</div>
-<div id="logs"><div class="empty">Select a container to view logs</div></div>
-<script>
 const ctrSel=document.getElementById('ctr'),tailSel=document.getElementById('tail'),
 searchIn=document.getElementById('search'),refreshBtn=document.getElementById('refresh-btn'),
 liveBtn=document.getElementById('live-btn'),logsEl=document.getElementById('logs'),
@@ -179,6 +110,3 @@ liveBtn.addEventListener('click',()=>{
 });
 
 loadContainers();
-</script>
-</body>
-</html>
