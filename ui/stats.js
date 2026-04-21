@@ -13,8 +13,15 @@ function memCls(used,total){
 	return pct>80?'crit':pct>60?'warn':'ok';
 }
 
-function fmtTime(u,vals){
-	return vals.map(function(v){return new Date(v*1e3).toLocaleTimeString([],{"hour":"2-digit","minute":"2-digit"})});
+function fmtTime(u,vals,space){
+	var minutes=parseInt(rangeSel.value);
+	return vals.map(function(v){
+		var d=new Date(v*1e3);
+		if(minutes>1440){
+			return d.toLocaleDateString([],{month:'short',day:'numeric'})+'\n'+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+		}
+		return d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+	});
 }
 function fmtCPU(u,vals){
 	return vals.map(function(v){return v+'m'});
@@ -87,20 +94,62 @@ function renderChart(data){
 
 	var opts={
 		width:chartContainer.clientWidth,
-		height:300,
+		height:360,
 		legend:{"show":false},
 		scales:{"x":{},"y":{},"y2":{}},
 		"axes":[
-			{"stroke":"#484f58","grid":{"stroke":"#21262d"},"ticks":{"stroke":"#484f58"},"values":fmtTime},
-			{"stroke":"#58a6ff","grid":{"show":false},"values":fmtCPU,"size":50},
-			{"stroke":"#238636","grid":{"show":false},"side":3,"values":fmtMem,"size":60}
+			{
+				"stroke":"#6e7681",
+				"grid":{"stroke":"rgba(110,118,129,0.15)"},
+				"ticks":{"stroke":"#6e7681","size":3},
+				"font":"11px -apple-system,sans-serif",
+				"gap":6,
+				"values":fmtTime,
+				"rotate":-25
+			},
+			{
+				"stroke":"#79c0ff",
+				"grid":{"show":false},
+				"ticks":{"stroke":"#79c0ff","size":3},
+				"font":"11px 'Menlo','Consolas',monospace",
+				"values":fmtCPU,
+				"size":56,
+				"gap":4
+			},
+			{
+				"stroke":"#56d364",
+				"grid":{"show":false},
+				"ticks":{"stroke":"#56d364","size":3},
+				"font":"11px 'Menlo','Consolas',monospace",
+				"side":3,
+				"values":fmtMem,
+				"size":64,
+				"gap":4
+			}
 		],
 		"series":[
 			{},
-			{"stroke":"#58a6ff","width":2,"label":"CPU","scale":"y"},
-			{"stroke":"#238636","width":2,"label":"RAM","scale":"y2"}
+			{"stroke":"#79c0ff","width":1.5,"fill":"rgba(121,192,255,0.08)","label":"CPU","scale":"y","points":{"show":false}},
+			{"stroke":"#56d364","width":1.5,"fill":"rgba(86,211,100,0.08)","label":"RAM","scale":"y2","points":{"show":false}}
 		],
-		"cursor":{"drag":{"x":true,"y":true}}
+		"cursor":{
+			"drag":{"x":true,"y":true},
+			"focus":{"prox":30},
+			"points":{
+				"size":function(u,si){return si>0?6:0},
+				"width":function(u,si){return si>0?2:0},
+				"fill":function(u,si){return si==1?"rgba(121,192,255,0.3)":"rgba(86,211,100,0.3)"}
+			},
+			"tooltip":{
+				"x":function(u){return new Date(u.data[0][u.idx]*1e3).toLocaleString()},
+				"content":function(u){
+					var i=u.idx;
+					var cpu=u.data[1][i];
+					var mem=u.data[2][i];
+					return '<b>'+(cpu!==null?cpu+'m':'-')+'</b> CPU &nbsp; <b>'+(mem!==null?mem.toFixed(1)+' MB':'-')+'</b> RAM';
+				}
+			}
+		}
 	};
 
 	chartInst=new uPlot(opts,[data.ts,data.cpu,data.mem],chartContainer);

@@ -18,7 +18,6 @@ type Config struct {
 	LogPort               int
 	DataDir               string
 	StatsRetentionDays    int
-	StatsGranularitySecs  int
 }
 
 func loadConfig() Config {
@@ -32,7 +31,6 @@ func loadConfig() Config {
 		LogPort:              getEnvInt("LOG_PORT", 8080),
 		DataDir:              getEnv("DATA_DIR", "/data"),
 		StatsRetentionDays:   getEnvInt("STATS_RETENTION_DAYS", 7),
-		StatsGranularitySecs: getEnvInt("STATS_GRANULARITY", 3),
 	}
 
 	raw := strings.TrimSpace(os.Getenv("ENDPOINT_URLS"))

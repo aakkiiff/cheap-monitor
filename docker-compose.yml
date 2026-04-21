@@ -18,12 +18,10 @@ services:
       # stat server port
       - LOG_PORT=8080
       # how many days to keep stats history (default: 7)
-      - STATS_RETENTION_DAYS=7
-      # stats collection interval in seconds (default: 3)
-      - STATS_GRANULARITY=3
+      - STATS_RETENTION_DAYS=1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - chowkidar-data:/data
+      - /home/technonext/Desktop/chowkidar/data:/data
 
 # resource limits (optional)
     deploy:
@@ -31,5 +29,5 @@ services:
         limits:
           memory: 15M
 
-volumes:
-  chowkidar-data:
+# volumes:
+#   chowkidar-data:

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +13,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const (
+	sampleInterval = 5 * time.Second
+	ticksPerFlush  = 6
 )
 
 type containerStats struct {
@@ -53,6 +60,9 @@ func fetchContainerStats(id string) (containerStats, error) {
 		MemoryStats struct {
 			Usage uint64 `json:"usage"`
 			Limit uint64 `json:"limit"`
+			Stats struct {
+				Cache uint64 `json:"cache"`
+			} `json:"stats"`
 		} `json:"memory_stats"`
 	}
 
@@ -67,16 +77,16 @@ func fetchContainerStats(id string) (containerStats, error) {
 		cpuMilli = int((cpuDelta / sysDelta) * float64(raw.CPUStats.OnlineCPUs) * 1000)
 	}
 
+	usedMem := raw.MemoryStats.Usage - raw.MemoryStats.Stats.Cache
+
 	return containerStats{
 		ID:         id[:12],
 		Name:       strings.TrimPrefix(raw.Name, "/"),
 		CPUMilli:   cpuMilli,
-		MemMB:      float64(raw.MemoryStats.Usage) / 1024 / 1024,
+		MemMB:      float64(usedMem) / 1024 / 1024,
 		MemLimitMB: float64(raw.MemoryStats.Limit) / 1024 / 1024,
 	}, nil
 }
-
-// ─── Stats Cache ────────────────────────────────────────────────
 
 var (
 	statsCache     []containerStats
@@ -128,139 +138,131 @@ func collectStats() {
 	statsMu.Unlock()
 }
 
-// ─── Stats History (JSONL file persistence) ─────────────────────
-
-type statsHistoryPoint struct {
-	Timestamp int64               `json:"ts"`
-	Stats     []containerStatsAvg `json:"stats"`
-}
-
 type containerStatsAvg struct {
 	Name     string  `json:"name"`
 	CPUMilli int     `json:"cpu"`
 	MemMB    float64 `json:"mem"`
 }
 
+func initDB(dataDir string) *sql.DB {
+	dir := filepath.Join(dataDir, "stats")
+	os.MkdirAll(dir, 0755)
+
+	dbPath := filepath.Join(dir, "stats.db")
+	db, err := sql.Open("sqlite", dbPath+"?_journal_mode=WAL&_synchronous=NORMAL")
+	if err != nil {
+		slog.Error("sqlite open failed", "error", err)
+		return nil
+	}
+
+	db.SetMaxOpenConns(1)
+
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS stats_history (
+			ts        INTEGER NOT NULL,
+			container TEXT    NOT NULL,
+			cpu       INTEGER NOT NULL,
+			mem       REAL    NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_stats_ts ON stats_history(ts);
+		CREATE INDEX IF NOT EXISTS idx_stats_container_ts ON stats_history(container, ts);
+	`)
+	if err != nil {
+		slog.Error("sqlite schema init failed", "error", err)
+		return nil
+	}
+
+	return db
+}
+
 type statsAccumulator struct {
-	mu            sync.Mutex
-	samples       []map[string]containerStatsAvg
-	tick          int
-	ticksPerFlush int
-	dataDir       string
+	mu      sync.Mutex
+	samples []map[string]containerStatsAvg
+	db      *sql.DB
 }
 
 var statsAcc *statsAccumulator
 
-var serverConfig struct {
-	DataDir        string
-	RetentionDays  int
-	GranularitySec int
-}
+var statsDB *sql.DB
 
-func newStatsAccumulator(dataDir string, ticksPerFlush int) *statsAccumulator {
-	return &statsAccumulator{
-		dataDir:       dataDir,
-		ticksPerFlush: ticksPerFlush,
-	}
+func newStatsAccumulator(db *sql.DB) *statsAccumulator {
+	return &statsAccumulator{db: db}
 }
 
 func (a *statsAccumulator) add(snapshot []containerStats) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-
 	m := make(map[string]containerStatsAvg, len(snapshot))
 	for _, s := range snapshot {
 		m[s.Name] = containerStatsAvg{Name: s.Name, CPUMilli: s.CPUMilli, MemMB: s.MemMB}
 	}
 	a.samples = append(a.samples, m)
-	a.tick++
+	shouldFlush := len(a.samples) >= ticksPerFlush
+	a.mu.Unlock()
 
-	if a.tick >= a.ticksPerFlush {
+	if shouldFlush {
 		a.flush()
 	}
 }
 
 func (a *statsAccumulator) flush() {
+	a.mu.Lock()
+	samples := a.samples
+	a.samples = nil
+	a.mu.Unlock()
+
+	if len(samples) == 0 {
+		return
+	}
+
 	merged := make(map[string][]containerStatsAvg)
-	for _, m := range a.samples {
+	for _, m := range samples {
 		for name, s := range m {
 			merged[name] = append(merged[name], s)
 		}
 	}
 
-	averages := make([]containerStatsAvg, 0, len(merged))
-	for name, samples := range merged {
+	ts := time.Now().Unix()
+
+	tx, err := a.db.Begin()
+	if err != nil {
+		slog.Error("sqlite begin failed", "error", err)
+		return
+	}
+
+	stmt, err := tx.Prepare("INSERT INTO stats_history (ts, container, cpu, mem) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		slog.Error("sqlite prepare failed", "error", err)
+		tx.Rollback()
+		return
+	}
+
+	for name, s := range merged {
 		var cpuSum int
 		var memSum float64
-		for _, s := range samples {
-			cpuSum += s.CPUMilli
-			memSum += s.MemMB
+		for _, v := range s {
+			cpuSum += v.CPUMilli
+			memSum += v.MemMB
 		}
-		averages = append(averages, containerStatsAvg{
-			Name:     name,
-			CPUMilli: cpuSum / len(samples),
-			MemMB:    memSum / float64(len(samples)),
-		})
+		stmt.Exec(ts, name, cpuSum/len(s), memSum/float64(len(s)))
 	}
+	stmt.Close()
 
-	point := statsHistoryPoint{
-		Timestamp: time.Now().Unix(),
-		Stats:     averages,
-	}
-
-	a.writeToFile(point)
-	a.samples = nil
-	a.tick = 0
-}
-
-func (a *statsAccumulator) writeToFile(point statsHistoryPoint) {
-	dir := filepath.Join(a.dataDir, "stats")
-	os.MkdirAll(dir, 0755)
-
-	filename := filepath.Join(dir, time.Now().Format("2006-01-02")+".jsonl")
-
-	line, err := json.Marshal(point)
-	if err != nil {
-		slog.Error("stats history marshal failed", "error", err)
-		return
-	}
-
-	f, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		slog.Error("stats history file open failed", "error", err)
-		return
-	}
-	defer f.Close()
-
-	f.Write(line)
-	f.Write([]byte("\n"))
-}
-
-func rotateStatsFiles(dataDir string, retentionDays int) {
-	dir := filepath.Join(dataDir, "stats")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-
-	cutoff := time.Now().AddDate(0, 0, -retentionDays)
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		if info.ModTime().Before(cutoff) {
-			path := filepath.Join(dir, e.Name())
-			os.Remove(path)
-			slog.Info("rotated stats file", "file", e.Name())
-		}
+	if err := tx.Commit(); err != nil {
+		slog.Error("sqlite commit failed", "error", err)
 	}
 }
 
-// ─── Stats History API ──────────────────────────────────────────
+func rotateStatsDB(db *sql.DB, retentionDays int) {
+	cutoff := time.Now().AddDate(0, 0, -retentionDays).Unix()
+	result, err := db.Exec("DELETE FROM stats_history WHERE ts < ?", cutoff)
+	if err != nil {
+		slog.Error("sqlite rotation failed", "error", err)
+		return
+	}
+	if n, _ := result.RowsAffected(); n > 0 {
+		slog.Info("rotated stats rows", "deleted", n)
+	}
+}
 
 type historyResponse struct {
 	Timestamps []int64   `json:"ts"`
@@ -291,79 +293,56 @@ func handleAPIStatsHistory(w http.ResponseWriter, r *http.Request) {
 		minutes = hours * 60
 	}
 
-	dir := filepath.Join(serverConfig.DataDir, "stats")
+	cutoff := time.Now().Add(-time.Duration(minutes) * time.Minute).Unix()
 
-	cutoff := time.Now().Add(-time.Duration(minutes) * time.Minute)
+	rows, err := statsDB.Query(
+		"SELECT ts, cpu, mem FROM stats_history WHERE container = ? AND ts >= ? ORDER BY ts",
+		container, cutoff,
+	)
+	if err != nil {
+		slog.Error("sqlite history query failed", "error", err)
+		http.Error(w, "failed to query history", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+
 	result := historyResponse{
 		Timestamps: make([]int64, 0),
 		CPU:        make([]int, 0),
 		Mem:        make([]float64, 0),
 	}
-
-	files := neededDateFiles(cutoff, time.Now())
-	for _, fname := range files {
-		path := filepath.Join(dir, fname)
-		readHistoryFile(path, container, cutoff, &result)
+	for rows.Next() {
+		var ts int64
+		var cpu int
+		var mem float64
+		if err := rows.Scan(&ts, &cpu, &mem); err != nil {
+			continue
+		}
+		result.Timestamps = append(result.Timestamps, ts)
+		result.CPU = append(result.CPU, cpu)
+		result.Mem = append(result.Mem, mem)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
 }
 
-func neededDateFiles(from, to time.Time) []string {
-	var files []string
-	d := from.Truncate(24 * time.Hour)
-	for !d.After(to) {
-		files = append(files, d.Format("2006-01-02")+".jsonl")
-		d = d.AddDate(0, 0, 1)
-	}
-	return files
-}
-
-func readHistoryFile(path, container string, cutoff time.Time, result *historyResponse) {
-	f, err := os.Open(path)
-	if err != nil {
+func startStatsCollector(dataDir string, retentionDays int) {
+	db := initDB(dataDir)
+	if db == nil {
+		slog.Error("failed to initialize stats database, history collection disabled")
 		return
 	}
-	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 64*1024)
-
-	for scanner.Scan() {
-		var point statsHistoryPoint
-		if err := json.Unmarshal(scanner.Bytes(), &point); err != nil {
-			continue
-		}
-		if time.Unix(point.Timestamp, 0).Before(cutoff) {
-			continue
-		}
-		for _, s := range point.Stats {
-			if s.Name == container {
-				result.Timestamps = append(result.Timestamps, point.Timestamp)
-				result.CPU = append(result.CPU, s.CPUMilli)
-				result.Mem = append(result.Mem, s.MemMB)
-				break
-			}
-		}
-	}
-}
-
-// ─── Stats Collector (background) ──────────────────────────────
-
-func startStatsCollector(dataDir string, retentionDays, granularitySec int) {
-	ticksPerFlush := 60 / granularitySec
-	if ticksPerFlush < 1 {
-		ticksPerFlush = 1
-	}
-	statsAcc = newStatsAccumulator(dataDir, ticksPerFlush)
+	statsDB = db
+	statsAcc = newStatsAccumulator(db)
 
 	go func() {
 		collectStats()
-		ticker := time.NewTicker(time.Duration(granularitySec) * time.Second)
+		ticker := time.NewTicker(sampleInterval)
 		defer ticker.Stop()
 
-		rotateTick := 0
+		lastRotate := time.Now()
 		for range ticker.C {
 			collectStats()
 
@@ -373,10 +352,9 @@ func startStatsCollector(dataDir string, retentionDays, granularitySec int) {
 
 			statsAcc.add(snapshot)
 
-			rotateTick++
-			if rotateTick >= ticksPerFlush {
-				rotateStatsFiles(dataDir, retentionDays)
-				rotateTick = 0
+			if time.Since(lastRotate) >= time.Hour {
+				rotateStatsDB(db, retentionDays)
+				lastRotate = time.Now()
 			}
 		}
 	}()

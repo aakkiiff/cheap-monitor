@@ -148,65 +148,29 @@ func handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	streamDockerLogs(w, io.LimitReader(resp.Body, 5*1024*1024))
 }
 
-func handleDashboard(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(dashboardHTML)
-}
-
-func handleUPlotJS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Write(uplotJS)
-}
-
-func handleUPlotCSS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Write(uplotCSS)
-}
-
-func handleDashboardCSS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Write(dashboardCSS)
-}
-
-func handleDashboardJS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Write(dashboardJS)
-}
-
-func handleStatsCSS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Write(statsCSS)
-}
-
-func handleStatsJS(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Write(statsJS)
-}
-
-func handleStatsPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(statsHTML)
+func serveBytes(data []byte, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Write(data)
+	}
 }
 
 // ─── Log Server ─────────────────────────────────────────────────
 
-func startLogServer(port int, dataDir string, retentionDays, granularitySec int) *http.Server {
-	serverConfig.DataDir = dataDir
-	serverConfig.RetentionDays = retentionDays
-	serverConfig.GranularitySec = granularitySec
+func startLogServer(port int, dataDir string, retentionDays int) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/containers", handleAPIContainers)
 	mux.HandleFunc("GET /api/containers/{id}/logs", handleAPILogs)
 	mux.HandleFunc("GET /api/stats", handleAPIStats)
 	mux.HandleFunc("GET /api/stats/history", handleAPIStatsHistory)
-	mux.HandleFunc("GET /assets/uplot.js", handleUPlotJS)
-	mux.HandleFunc("GET /assets/uplot.css", handleUPlotCSS)
-	mux.HandleFunc("GET /assets/dashboard.css", handleDashboardCSS)
-	mux.HandleFunc("GET /assets/dashboard.js", handleDashboardJS)
-	mux.HandleFunc("GET /assets/stats.css", handleStatsCSS)
-	mux.HandleFunc("GET /assets/stats.js", handleStatsJS)
-	mux.HandleFunc("GET /stats", handleStatsPage)
-	mux.HandleFunc("GET /", handleDashboard)
+	mux.HandleFunc("GET /assets/uplot.js", serveBytes(uplotJS, "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/uplot.css", serveBytes(uplotCSS, "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/dashboard.css", serveBytes(dashboardCSS, "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/dashboard.js", serveBytes(dashboardJS, "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/stats.css", serveBytes(statsCSS, "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/stats.js", serveBytes(statsJS, "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /stats", serveBytes(statsHTML, "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /", serveBytes(dashboardHTML, "text/html; charset=utf-8"))
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
@@ -218,7 +182,7 @@ func startLogServer(port int, dataDir string, retentionDays, granularitySec int)
 	}
 
 	go func() {
-		startStatsCollector(dataDir, retentionDays, granularitySec)
+		startStatsCollector(dataDir, retentionDays)
 		slog.Info("log dashboard started", "port", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("log server error", "error", err)

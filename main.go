@@ -44,7 +44,7 @@ func main() {
 
 	var logSrv *http.Server
 	if cfg.LogPort > 0 {
-		logSrv = startLogServer(cfg.LogPort, cfg.DataDir, cfg.StatsRetentionDays, cfg.StatsGranularitySecs)
+		logSrv = startLogServer(cfg.LogPort, cfg.DataDir, cfg.StatsRetentionDays)
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -71,41 +71,21 @@ func main() {
 	}
 }
 
+func safeRun(label string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error(label+" panic", "panic", r)
+		}
+	}()
+	fn()
+}
+
 func runOnce(cfg Config) {
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("system check panic", "panic", r)
-			}
-		}()
-		runSystemCheck(cfg)
-	}()
-
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("endpoint check panic", "panic", r)
-			}
-		}()
-		runEndpointChecks(cfg)
-	}()
-
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("container check panic", "panic", r)
-			}
-		}()
-		runContainerChecks(cfg)
-	}()
-
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Error("self metrics panic", "panic", r)
-			}
-		}()
+	safeRun("system check", func() { runSystemCheck(cfg) })
+	safeRun("endpoint check", func() { runEndpointChecks(cfg) })
+	safeRun("container check", func() { runContainerChecks(cfg) })
+	safeRun("self metrics", func() {
 		self := getSelfMetrics()
 		slog.Info("chowkidar self", "cpu", fmt.Sprintf("%.1f%%", self.CPUPct), "ram", fmt.Sprintf("%.1f MB", self.RSS_MB))
-	}()
+	})
 }
