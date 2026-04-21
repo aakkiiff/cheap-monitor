@@ -55,7 +55,10 @@ type Config struct {
 	RequestTimeout  time.Duration
 	EndpointURLs    []string
 	MaxRetries      int
-	LogPort         int
+	LogPort              int
+	DataDir              string
+	StatsRetentionDays   int
+	StatsGranularitySecs int
 }
 
 func loadConfig() Config {
@@ -67,6 +70,9 @@ func loadConfig() Config {
 		RequestTimeout:  time.Duration(getEnvInt("REQUEST_TIMEOUT", 5)) * time.Second,
 		MaxRetries:      getEnvInt("MAX_RETRIES", 3),
 		LogPort:         getEnvInt("LOG_PORT", 8080),
+		DataDir:              getEnv("DATA_DIR", "/data"),
+		StatsRetentionDays:   getEnvInt("STATS_RETENTION_DAYS", 7),
+		StatsGranularitySecs: getEnvInt("STATS_GRANULARITY", 3),
 	}
 
 	raw := strings.TrimSpace(os.Getenv("ENDPOINT_URLS"))
@@ -458,7 +464,7 @@ func main() {
 	// Start log dashboard
 	var logSrv *http.Server
 	if cfg.LogPort > 0 {
-		logSrv = startLogServer(cfg.LogPort)
+		logSrv = startLogServer(cfg.LogPort, cfg.DataDir, cfg.StatsRetentionDays, cfg.StatsGranularitySecs)
 	}
 
 	sigCh := make(chan os.Signal, 1)

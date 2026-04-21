@@ -7,18 +7,29 @@ services:
     ports:
       - "8080:8080"
     environment:
+      # this is the interval (in seconds) at which the system stats are checked and alerts are sent if thresholds are breached
       - MONITOR_INTERVAL=60
       # cpu/mem/disk threshold in percentage
       - THRESHOLD=80
       - DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/1430485170175348746/D8_wVuznBj8cohGsvbC2tyyu_pAJq5NNNqBK7D42uVlOakUaJB6SIElE9X01xIcKJNqc
+      # monitor endpoints (comma separated, e.g. http://localhost:3000/health,http://localhost:4000/status)
       - ENDPOINT_URLS=
       - SERVER_NAME=MyServer
+      # stat server port
       - LOG_PORT=8080
+      # how many days to keep stats history (default: 7)
+      - STATS_RETENTION_DAYS=7
+      # stats collection interval in seconds (default: 3)
+      - STATS_GRANULARITY=3
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - chowkidar-data:/data
 
 # resource limits (optional)
     deploy:
       resources:
         limits:
           memory: 15M
+
+volumes:
+  chowkidar-data:
